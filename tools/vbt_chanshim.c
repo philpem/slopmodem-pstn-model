@@ -140,6 +140,54 @@ struct loss_burst {
     int bad;
 };
 
+/* A continuous clock offset belongs in the sample stream, not in the FDM
+ * carrier model.  This is a linear, sample-domain resampler: positive ppm
+ * consumes the far stream slightly faster, negative ppm slightly slower.
+ * `phase` is retained between 20 ms frames so the offset is smooth rather
+ * than a periodic frame-sized discontinuity. */
+struct smooth_drift {
+    double phase;
+    int16_t previous;
+    int primed;
+};
+
+static void apply_smooth_drift(int16_t *samples, int count, double ppm,
+                               struct smooth_drift *state)
+{
+    int16_t input[frame_samples];
+    double ratio;
+    double position;
+    int i;
+    if (ppm == 0.0 || count <= 0) return;
+    if (count > frame_samples) return;
+    ratio = 1.0 + ppm * 1e-6;
+    if (ratio <= 0.0) return;
+    memcpy(input, samples, (size_t)count * sizeof(*samples));
+    position = state->phase;
+    for (i = 0; i < count; ++i) {
+        double x = position + i * ratio;
+        int at = (int)floor(x);
+        double fraction = x - at;
+        int16_t left;
+        int16_t right;
+        double value;
+        if (at < 0) left = state->primed ? state->previous : input[0];
+        else left = input[at < count ? at : count - 1];
+        ++at;
+        if (at < 0) right = state->primed ? state->previous : input[0];
+        else right = input[at < count ? at : count - 1];
+        value = left + fraction * (right - left);
+        if (value > 32767.0) value = 32767.0;
+        if (value < -32768.0) value = -32768.0;
+        samples[i] = (int16_t)lrint(value);
+    }
+    state->phase = position + count * ratio - count;
+    while (state->phase >= 1.0) state->phase -= 1.0;
+    while (state->phase <= -1.0) state->phase += 1.0;
+    state->previous = input[count - 1];
+    state->primed = 1;
+}
+
 static int apply_loss(int16_t *samples, int count, double loss, double burst,
                       uint64_t *rng, struct loss_burst *state)
 {
@@ -246,9 +294,11 @@ int main(int argc, char **argv)
     double burst = getenv("CHAN_BURST") ? strtod(getenv("CHAN_BURST"), NULL) : 1.0;
     double tilt_db = getenv("CHAN_TILT") ? strtod(getenv("CHAN_TILT"), NULL) : 0.0;
     double slip = getenv("CHAN_SLIP") ? strtod(getenv("CHAN_SLIP"), NULL) : 0.0;
+    double smooth_ppm = getenv("CHAN_SMOOTH_PPM") ? strtod(getenv("CHAN_SMOOTH_PPM"), NULL) : 0.0;
     double slip_max_ms = getenv("CHAN_SLIP_MAX_MS") ? strtod(getenv("CHAN_SLIP_MAX_MS"), NULL) : 500.0;
     uint64_t rng = getenv("CHAN_SEED") ? strtoull(getenv("CHAN_SEED"), NULL, 0) : 12345;
     struct loss_burst loss_state = { 0 };
+    struct smooth_drift smooth_drift = { 0.0, 0, 0 };
     struct slip_queue slip_queue = { NULL, 0, (int)(8.0 * slip_max_ms) };
     int slips = 0;
     unsigned char frame[frame_bytes];
@@ -274,11 +324,14 @@ int main(int argc, char **argv)
         fprintf(stderr, "vbt-chanshim: unable to allocate slip queue\n"); free(delay); return 2;
     }
     if (!role) role = "client";
+    /* CHAN_SMOOTH_PPM names the client clock relative to the server clock.
+     * The received stream therefore needs the opposite sign at the client. */
+    if (!strcmp(role, "client")) smooth_ppm = -smooth_ppm;
     port = getenv("CHAN_PORT") ? atoi(getenv("CHAN_PORT")) : 45001;
     if (argc < 3 || (audio_fd = atoi(argv[argc - 2])) < 0 || (peer = peer_socket(role, port)) < 0) return 2;
     vbt_path_init_tilt(&path, profile, 8000, tilt_db);
-    fprintf(stderr, "vbt-chanshim: role=%s profile=%s delay=%.0fms snr=%s loss=%.3f burst=%.2f slip=%.2f/s tilt=%.1fdB\n", role,
-            profile->name, delay_count / 8.0, snr_text && *snr_text ? snr_text : "off", loss, burst, slip, tilt_db);
+    fprintf(stderr, "vbt-chanshim: role=%s profile=%s delay=%.0fms snr=%s loss=%.3f burst=%.2f smooth=%+.1fppm slip=%.2f/s tilt=%.1fdB\n", role,
+            profile->name, delay_count / 8.0, snr_text && *snr_text ? snr_text : "off", loss, burst, smooth_ppm, slip, tilt_db);
     while (read_exact(audio_fd, frame, sizeof(frame)) > 0) {
         int32_t type;
         if (timing && have_wrote_at) {
@@ -313,6 +366,8 @@ int main(int argc, char **argv)
         loss_count += apply_loss((int16_t *)(frame + 4), frame_samples, loss,
                                  burst, &rng, &loss_state);
         if (write_exact(peer, frame + 4, payload_bytes) || read_exact(peer, received, payload_bytes) <= 0) break;
+        apply_smooth_drift((int16_t *)received, frame_samples, smooth_ppm,
+                           &smooth_drift);
         apply_slip((int16_t *)received, frame_samples, slip, &rng, &slip_queue, &slips);
         memset(frame, 0, sizeof(frame));
         memcpy(frame, &type, sizeof(type)); memcpy(frame + 4, received, payload_bytes);
