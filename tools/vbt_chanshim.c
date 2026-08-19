@@ -322,6 +322,11 @@ int main(int argc, char **argv)
             have_wrote_at = 1;
         }
         ++frame_count;
+        if (loss > 0.0 && frame_count % 500 == 0) {
+            fprintf(stderr, "VBTLOSS frames=%d erased=%d burst=%.2f\n",
+                    frame_count, loss_count, burst);
+            fflush(stderr);
+        }
     }
     fprintf(stderr, "vbt-chanshim: %d frames, %.1f s of audio, %d lost frames, %d slips\n",
             frame_count, frame_count * frame_samples / 8000.0, loss_count, slips);
