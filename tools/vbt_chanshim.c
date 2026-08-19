@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200112L
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <stdint.h>
@@ -14,6 +15,10 @@
 #include <unistd.h>
 
 #include "vbt/profile.h"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 enum { frame_samples = 160, frame_bytes = 324, payload_bytes = 320 };
 
@@ -76,6 +81,50 @@ static void apply_delay(int16_t *samples, int count, int16_t *buffer,
     }
 }
 
+/* This is deliberately a local, specified generator rather than rand(3):
+ * stress runs must be repeatable across libc versions.  It need not duplicate
+ * NumPy's generator bit-for-bit; channel parameters describe a distribution. */
+static uint64_t rng_next(uint64_t *state)
+{
+    uint64_t x = *state ? *state : UINT64_C(0x9e3779b97f4a7c15);
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    *state = x;
+    return x * UINT64_C(2685821657736338717);
+}
+
+static double rng_uniform(uint64_t *state)
+{
+    return (rng_next(state) >> 11) * (1.0 / 9007199254740992.0);
+}
+
+static double rng_normal(uint64_t *state)
+{
+    double u;
+    double v;
+    do { u = rng_uniform(state); } while (u == 0.0);
+    v = rng_uniform(state);
+    return sqrt(-2.0 * log(u)) * cos(2.0 * M_PI * v);
+}
+
+static void apply_noise(int16_t *samples, int count, double snr_db, uint64_t *rng)
+{
+    double power = 0.0;
+    double scale;
+    int i;
+    if (snr_db <= -999.0) return;
+    for (i = 0; i < count; ++i) power += (double)samples[i] * samples[i];
+    if (power == 0.0) power = 1.0;
+    scale = sqrt((power / count) / pow(10.0, snr_db / 10.0));
+    for (i = 0; i < count; ++i) {
+        double value = samples[i] + scale * rng_normal(rng);
+        if (value > 32767.0) value = 32767.0;
+        if (value < -32768.0) value = -32768.0;
+        samples[i] = (int16_t)lrint(value);
+    }
+}
+
 static int peer_socket(const char *role, int port)
 {
     struct sockaddr_in address;
@@ -119,6 +168,10 @@ int main(int argc, char **argv)
     int latency_count = 0;
     int delay_count = delay_samples();
     int delay_position = 0;
+    const char *snr_text = getenv("CHAN_SNR");
+    double snr_db = snr_text ? strtod(snr_text, NULL) : -1000.0;
+    double loss = getenv("CHAN_LOSS") ? strtod(getenv("CHAN_LOSS"), NULL) : 0.0;
+    uint64_t rng = getenv("CHAN_SEED") ? strtoull(getenv("CHAN_SEED"), NULL, 0) : 12345;
     unsigned char frame[frame_bytes];
     unsigned char received[payload_bytes];
     int16_t *delay = delay_count ? calloc((size_t)delay_count, sizeof(*delay)) : NULL;
@@ -136,8 +189,8 @@ int main(int argc, char **argv)
     port = getenv("CHAN_PORT") ? atoi(getenv("CHAN_PORT")) : 45001;
     if (argc < 3 || (audio_fd = atoi(argv[argc - 2])) < 0 || (peer = peer_socket(role, port)) < 0) return 2;
     vbt_path_init(&path, profile, 8000);
-    fprintf(stderr, "vbt-chanshim: role=%s profile=%s delay=%.0fms\n", role,
-            profile->name, delay_count / 8.0);
+    fprintf(stderr, "vbt-chanshim: role=%s profile=%s delay=%.0fms snr=%s loss=%.3f\n", role,
+            profile->name, delay_count / 8.0, snr_text ? snr_text : "off", loss);
     while (read_exact(audio_fd, frame, sizeof(frame)) > 0) {
         int32_t type;
         if (timing && have_wrote_at) {
@@ -168,6 +221,9 @@ int main(int argc, char **argv)
         vbt_path_process(&path, (int16_t *)(frame + 4), frame_samples);
         apply_delay((int16_t *)(frame + 4), frame_samples, delay, delay_count,
                     &delay_position);
+        apply_noise((int16_t *)(frame + 4), frame_samples, snr_db, &rng);
+        if (loss > 0.0 && rng_uniform(&rng) < loss)
+            memset(frame + 4, 0, payload_bytes);
         if (write_exact(peer, frame + 4, payload_bytes) || read_exact(peer, received, payload_bytes) <= 0) break;
         memset(frame, 0, sizeof(frame));
         memcpy(frame, &type, sizeof(type)); memcpy(frame + 4, received, payload_bytes);
