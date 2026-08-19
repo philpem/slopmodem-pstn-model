@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: MIT */
+#include <string.h>
+
+#include "vbt/profile.h"
+
+static const struct vbt_profile profiles[] = {
+    { VBT_PROFILE_EU_CLEAN, "eu-clean", VBT_LOOP_ETSI_LL2, VBT_LOOP_ETSI_LL2, VBT_G711_ALAW },
+    { VBT_PROFILE_EU_LONG, "eu-long", VBT_LOOP_ETSI_LL1, VBT_LOOP_ETSI_LL2, VBT_G711_ALAW },
+    { VBT_PROFILE_EU_STRESS_BOTH_LONG, "eu-stress-both-long", VBT_LOOP_ETSI_LL1, VBT_LOOP_ETSI_LL1, VBT_G711_ALAW },
+};
+
+const struct vbt_profile *vbt_profile_get(enum vbt_profile_id id)
+{
+    return id >= VBT_PROFILE_EU_CLEAN && id <= VBT_PROFILE_EU_STRESS_BOTH_LONG ? &profiles[id] : NULL;
+}
+
+const struct vbt_profile *vbt_profile_find(const char *name)
+{
+    int i;
+    if (!name) return NULL;
+    for (i = 0; i <= VBT_PROFILE_EU_STRESS_BOTH_LONG; ++i)
+        if (!strcmp(name, profiles[i].name)) return &profiles[i];
+    return NULL;
+}
+
+void vbt_path_init(struct vbt_path *path, const struct vbt_profile *profile, int rate_hz)
+{
+    if (!path) return;
+    memset(path, 0, sizeof(*path));
+    path->profile = profile;
+    if (!profile) return;
+    vbt_loop_init(&path->loop_a, profile->loop_a, rate_hz);
+    vbt_loop_init(&path->loop_b, profile->loop_b, rate_hz);
+}
+
+void vbt_path_process(struct vbt_path *path, int16_t *samples, int count)
+{
+    if (!path || !path->profile || !samples || count <= 0) return;
+    vbt_loop_process(&path->loop_a, samples, count);
+    vbt_g711_roundtrip(samples, count, path->profile->law);
+    vbt_loop_process(&path->loop_b, samples, count);
+}

@@ -7,7 +7,9 @@ BUILD := build
 
 .PHONY: all check clean
 
-all: $(BUILD)/t_g711
+TESTS := $(BUILD)/t_g711 $(BUILD)/t_loop $(BUILD)/t_profile
+
+all: $(TESTS)
 
 $(BUILD):
 	mkdir -p $@
@@ -15,8 +17,15 @@ $(BUILD):
 $(BUILD)/t_g711: tests/t_g711.c src/g711.c include/vbt/g711.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/t_g711.c src/g711.c $(LDLIBS)
 
+$(BUILD)/t_loop: tests/t_loop.c src/loop.c include/vbt/loop.h | $(BUILD)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/t_loop.c src/loop.c $(LDLIBS)
+
+$(BUILD)/t_profile: tests/t_profile.c src/profile.c src/loop.c src/g711.c \
+	include/vbt/profile.h include/vbt/loop.h include/vbt/g711.h | $(BUILD)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/t_profile.c src/profile.c src/loop.c src/g711.c $(LDLIBS)
+
 check: all
-	$(BUILD)/t_g711
+	@for test in $(TESTS); do $$test || exit $$?; done
 
 clean:
 	rm -rf $(BUILD)

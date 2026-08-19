@@ -1,0 +1,123 @@
+/* SPDX-License-Identifier: MIT */
+#include <math.h>
+#include <string.h>
+
+#include "vbt/loop.h"
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+enum { grid_points = 512, fft_points = 2 * grid_points - 2 };
+
+struct curve {
+    const double *frequency;
+    const double *loss_db;
+    int count;
+    const char *name;
+};
+
+/* Table A.1/A.2, attenuation distortion relative to 1 kHz.  The 1 kHz
+ * absolute losses (4.7 dB and 1.8 dB) are level-plan properties, not applied
+ * here: an attenuation-only FIR must not silently choose an NTP level. */
+static const double ll1_f[] = { 0, 300, 600, 1000, 1600, 2400, 3000, 3400, 4000 };
+static const double ll1_d[] = { 0, -.74, -.51, 0, 1.04, 2.64, 3.85, 4.62, 5.74 };
+static const double ll2_f[] = { 0, 300, 600, 1000, 1600, 2400, 3000, 3400, 4000 };
+static const double ll2_d[] = { 0, -.09, -.07, 0,  .15,  .44,  .72,  .92, 1.26 };
+
+static const struct curve curves[] = {
+    { NULL, NULL, 0, "none" },
+    { ll1_f, ll1_d, (int)(sizeof(ll1_f) / sizeof(ll1_f[0])), "etsi-ll1" },
+    { ll2_f, ll2_d, (int)(sizeof(ll2_f) / sizeof(ll2_f[0])), "etsi-ll2" },
+};
+
+static const struct curve *curve_for(enum vbt_loop_model model)
+{
+    return model > VBT_LOOP_NONE && model <= VBT_LOOP_ETSI_LL2 ? &curves[model] : &curves[0];
+}
+
+static double interpolate(const struct curve *curve, double frequency)
+{
+    int i;
+    if (!curve->count || frequency <= curve->frequency[0]) return 0.0;
+    if (frequency >= curve->frequency[curve->count - 1]) return curve->loss_db[curve->count - 1];
+    for (i = 1; i < curve->count; ++i) {
+        if (frequency <= curve->frequency[i]) {
+            double t = (frequency - curve->frequency[i - 1]) /
+                       (curve->frequency[i] - curve->frequency[i - 1]);
+            return curve->loss_db[i - 1] + t * (curve->loss_db[i] - curve->loss_db[i - 1]);
+        }
+    }
+    return curve->loss_db[curve->count - 1];
+}
+
+const char *vbt_loop_name(enum vbt_loop_model model)
+{
+    return curve_for(model)->name;
+}
+
+double vbt_loop_target_db(enum vbt_loop_model model, double frequency_hz)
+{
+    return -interpolate(curve_for(model), frequency_hz);
+}
+
+void vbt_loop_init(struct vbt_loop *loop, enum vbt_loop_model model, int rate_hz)
+{
+    double magnitude[grid_points];
+    const int half = VBT_LOOP_TAPS / 2;
+    int k;
+    int n;
+
+    memset(loop, 0, sizeof(*loop));
+    loop->rate_hz = rate_hz > 0 ? rate_hz : 8000;
+    loop->model = model;
+    for (k = 0; k < grid_points; ++k) {
+        double f = (double)k * (loop->rate_hz / 2.0) / (grid_points - 1);
+        magnitude[k] = pow(10.0, vbt_loop_target_db(model, f) / 20.0);
+    }
+    for (n = -half; n <= half; ++n) {
+        double accumulator = magnitude[0];
+        for (k = 1; k < grid_points - 1; ++k)
+            accumulator += 2.0 * magnitude[k] * cos(2.0 * M_PI * k * n / fft_points);
+        accumulator += magnitude[grid_points - 1] * cos(M_PI * n);
+        loop->h[n + half] = accumulator / fft_points;
+    }
+    /* The bounded FIR approximates the tabulated magnitude.  The Hann window
+     * controls truncation ripple; its response is verified in t_loop. */
+    for (k = 0; k < VBT_LOOP_TAPS; ++k)
+        loop->h[k] *= 0.5 - 0.5 * cos(2.0 * M_PI * k / (VBT_LOOP_TAPS - 1));
+}
+
+void vbt_loop_process(struct vbt_loop *loop, int16_t *samples, int count)
+{
+    int i;
+    if (!loop || !samples || count <= 0 || loop->model == VBT_LOOP_NONE) return;
+    for (i = 0; i < count; ++i) {
+        double accumulator = 0.0;
+        int tap;
+        int index = loop->position;
+        loop->history[index] = samples[i];
+        for (tap = 0; tap < VBT_LOOP_TAPS; ++tap) {
+            accumulator += loop->h[tap] * loop->history[index];
+            if (--index < 0) index = VBT_LOOP_TAPS - 1;
+        }
+        if (++loop->position == VBT_LOOP_TAPS) loop->position = 0;
+        if (accumulator > 32767.0) accumulator = 32767.0;
+        if (accumulator < -32768.0) accumulator = -32768.0;
+        samples[i] = (int16_t)lrint(accumulator);
+    }
+}
+
+double vbt_loop_response_db(const struct vbt_loop *loop, double frequency_hz)
+{
+    double real = 0.0;
+    double imaginary = 0.0;
+    int tap;
+    if (!loop || loop->rate_hz <= 0) return -999.0;
+    for (tap = 0; tap < VBT_LOOP_TAPS; ++tap) {
+        double phase = 2.0 * M_PI * frequency_hz * tap / loop->rate_hz;
+        real += loop->h[tap] * cos(phase);
+        imaginary -= loop->h[tap] * sin(phase);
+    }
+    return 20.0 * log10(sqrt(real * real + imaginary * imaginary));
+}

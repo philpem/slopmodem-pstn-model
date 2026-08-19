@@ -23,8 +23,14 @@ project's basic contract:
 - deterministic, measured self-tests;
 - no environment variables or transport ownership in the core API.
 
-The next planned primitives are deterministic impairment, smooth clock drift,
-and bidirectional echo. They will be imported only with independent tests and
+The initial `eu-clean`, `eu-long`, and `eu-stress-both-long` profiles apply the
+V.56bis ETSI LL-2/LL-1 attenuation data and an exact A-law pass. They are an
+attenuation-and-codec baseline, not a claim to model every real line-card
+filter, impedance transformation, echo path, or analogue noise source.
+
+The next planned primitives are calibrated noise, bounded codec-filter/group-
+delay realisations, impedance/hybrid echo, deterministic packet impairment,
+and smooth clock drift. They will be imported only with independent tests and
 an explicit legacy-compatibility profile; environment-variable vocabulary is
 not the core API.
 

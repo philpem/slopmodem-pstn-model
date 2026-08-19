@@ -5,6 +5,13 @@ They must declare the signal domain, sample rate, level plan, directional
 random-stream policy, and every enabled impairment.  A bare SNR is not a PSTN
 profile.
 
-The initial planned profiles are `compat-chanshim-v1`, `pstn-eu-clean`, and
-`voip-g711-vbd-good`.  They are intentionally not published as usable profiles
-until the corresponding primitives and reference-response tests exist.
+The first usable profiles are implemented by `vbt_profile`:
+
+- `eu-clean`: ETSI LL-2 at both endpoints and one exact A-law pass;
+- `eu-long`: ETSI LL-1 followed by ETSI LL-2 and one exact A-law pass;
+- `eu-stress-both-long`: ETSI LL-1 at both endpoints and one exact A-law pass.
+
+They deliberately model only the V.56bis loop attenuation data and G.711 that
+the current C library implements. They do not imply a particular NTP level,
+G.712 group-delay realisation, return loss, hybrid, or analogue noise floor.
+Those become separately declared primitives rather than undocumented defaults.
