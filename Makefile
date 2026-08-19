@@ -11,6 +11,8 @@ TESTS := $(BUILD)/t_g711 $(BUILD)/t_loop $(BUILD)/t_profile
 
 all: $(TESTS)
 
+vbt-chanshim: $(BUILD)/vbt-chanshim
+
 $(BUILD):
 	mkdir -p $@
 
@@ -23,6 +25,10 @@ $(BUILD)/t_loop: tests/t_loop.c src/loop.c include/vbt/loop.h | $(BUILD)
 $(BUILD)/t_profile: tests/t_profile.c src/profile.c src/loop.c src/g711.c \
 	include/vbt/profile.h include/vbt/loop.h include/vbt/g711.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tests/t_profile.c src/profile.c src/loop.c src/g711.c $(LDLIBS)
+
+$(BUILD)/vbt-chanshim: tools/vbt_chanshim.c src/profile.c src/loop.c src/g711.c \
+	include/vbt/profile.h include/vbt/loop.h include/vbt/g711.h | $(BUILD)
+	$(CC) $(CFLAGS) $(CPPFLAGS) -o $@ tools/vbt_chanshim.c src/profile.c src/loop.c src/g711.c $(LDLIBS)
 
 check: all
 	@for test in $(TESTS); do $$test || exit $$?; done
