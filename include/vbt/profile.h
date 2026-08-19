@@ -14,6 +14,8 @@ enum vbt_profile_id {
     VBT_PROFILE_EU_CLEAN = 0,
     VBT_PROFILE_EU_LONG,
     VBT_PROFILE_EU_STRESS_BOTH_LONG,
+    VBT_PROFILE_VG204_600R_PROBE,
+    VBT_PROFILE_VG204_COMPLEX2_PROBE,
 };
 
 struct vbt_profile {

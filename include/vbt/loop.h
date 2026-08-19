@@ -9,6 +9,8 @@ enum vbt_loop_model {
     VBT_LOOP_NONE = 0,
     VBT_LOOP_ETSI_LL1,
     VBT_LOOP_ETSI_LL2,
+    VBT_LOOP_VG204_600R_PROBE,
+    VBT_LOOP_VG204_COMPLEX2_PROBE,
 };
 
 enum { VBT_LOOP_TAPS = 129 };

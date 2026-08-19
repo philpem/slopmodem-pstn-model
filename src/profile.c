@@ -7,18 +7,20 @@ static const struct vbt_profile profiles[] = {
     { VBT_PROFILE_EU_CLEAN, "eu-clean", VBT_LOOP_ETSI_LL2, VBT_LOOP_ETSI_LL2, VBT_G711_ALAW },
     { VBT_PROFILE_EU_LONG, "eu-long", VBT_LOOP_ETSI_LL1, VBT_LOOP_ETSI_LL2, VBT_G711_ALAW },
     { VBT_PROFILE_EU_STRESS_BOTH_LONG, "eu-stress-both-long", VBT_LOOP_ETSI_LL1, VBT_LOOP_ETSI_LL1, VBT_G711_ALAW },
+    { VBT_PROFILE_VG204_600R_PROBE, "vg204-600r-probe", VBT_LOOP_VG204_600R_PROBE, VBT_LOOP_NONE, VBT_G711_NONE },
+    { VBT_PROFILE_VG204_COMPLEX2_PROBE, "vg204-complex2-probe", VBT_LOOP_VG204_COMPLEX2_PROBE, VBT_LOOP_NONE, VBT_G711_NONE },
 };
 
 const struct vbt_profile *vbt_profile_get(enum vbt_profile_id id)
 {
-    return id >= VBT_PROFILE_EU_CLEAN && id <= VBT_PROFILE_EU_STRESS_BOTH_LONG ? &profiles[id] : NULL;
+    return id >= VBT_PROFILE_EU_CLEAN && id <= VBT_PROFILE_VG204_COMPLEX2_PROBE ? &profiles[id] : NULL;
 }
 
 const struct vbt_profile *vbt_profile_find(const char *name)
 {
     int i;
     if (!name) return NULL;
-    for (i = 0; i <= VBT_PROFILE_EU_STRESS_BOTH_LONG; ++i)
+    for (i = 0; i <= VBT_PROFILE_VG204_COMPLEX2_PROBE; ++i)
         if (!strcmp(name, profiles[i].name)) return &profiles[i];
     return NULL;
 }
