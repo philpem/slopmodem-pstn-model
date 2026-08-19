@@ -125,6 +125,41 @@ static void apply_noise(int16_t *samples, int count, double snr_db, uint64_t *rn
     }
 }
 
+struct slip_queue {
+    int16_t *samples;
+    int count;
+    int maximum;
+};
+
+static void apply_slip(int16_t *samples, int count, double events_per_second,
+                       uint64_t *rng, struct slip_queue *queue, int *slips)
+{
+    int extra = 0;
+    int i;
+    if (events_per_second <= 0.0) return;
+    memcpy(queue->samples + queue->count, samples, (size_t)count * sizeof(*samples));
+    queue->count += count;
+    if (rng_uniform(rng) < events_per_second * count / 8000.0) {
+        extra = count / 2;
+        memcpy(queue->samples + queue->count, queue->samples + queue->count - extra,
+               (size_t)extra * sizeof(*samples));
+        queue->count += extra;
+        ++*slips;
+    }
+    if (queue->count > queue->maximum) {
+        int discard = queue->count - queue->maximum;
+        memmove(queue->samples, queue->samples + discard,
+                (size_t)(queue->count - discard) * sizeof(*samples));
+        queue->count -= discard;
+    }
+    for (i = 0; i < count; ++i)
+        samples[i] = i < queue->count ? queue->samples[i] : 0;
+    if (queue->count > count)
+        memmove(queue->samples, queue->samples + count,
+                (size_t)(queue->count - count) * sizeof(*samples));
+    queue->count = queue->count > count ? queue->count - count : 0;
+}
+
 static int peer_socket(const char *role, int port)
 {
     struct sockaddr_in address;
@@ -171,7 +206,11 @@ int main(int argc, char **argv)
     const char *snr_text = getenv("CHAN_SNR");
     double snr_db = snr_text ? strtod(snr_text, NULL) : -1000.0;
     double loss = getenv("CHAN_LOSS") ? strtod(getenv("CHAN_LOSS"), NULL) : 0.0;
+    double slip = getenv("CHAN_SLIP") ? strtod(getenv("CHAN_SLIP"), NULL) : 0.0;
+    double slip_max_ms = getenv("CHAN_SLIP_MAX_MS") ? strtod(getenv("CHAN_SLIP_MAX_MS"), NULL) : 500.0;
     uint64_t rng = getenv("CHAN_SEED") ? strtoull(getenv("CHAN_SEED"), NULL, 0) : 12345;
+    struct slip_queue slip_queue = { NULL, 0, (int)(8.0 * slip_max_ms) };
+    int slips = 0;
     unsigned char frame[frame_bytes];
     unsigned char received[payload_bytes];
     int16_t *delay = delay_count ? calloc((size_t)delay_count, sizeof(*delay)) : NULL;
@@ -185,12 +224,20 @@ int main(int argc, char **argv)
     if (delay_count && !delay) {
         fprintf(stderr, "vbt-chanshim: unable to allocate delay line\n"); return 2;
     }
+    if (slip < 0.0) slip = 0.0;
+    if (slip_max_ms < 20.0) slip_max_ms = 20.0;
+    slip_queue.maximum = (int)(8.0 * slip_max_ms);
+    if (slip > 0.0 &&
+        !(slip_queue.samples = calloc((size_t)(slip_queue.maximum + frame_samples),
+                                      sizeof(*slip_queue.samples)))) {
+        fprintf(stderr, "vbt-chanshim: unable to allocate slip queue\n"); free(delay); return 2;
+    }
     if (!role) role = "client";
     port = getenv("CHAN_PORT") ? atoi(getenv("CHAN_PORT")) : 45001;
     if (argc < 3 || (audio_fd = atoi(argv[argc - 2])) < 0 || (peer = peer_socket(role, port)) < 0) return 2;
     vbt_path_init(&path, profile, 8000);
-    fprintf(stderr, "vbt-chanshim: role=%s profile=%s delay=%.0fms snr=%s loss=%.3f\n", role,
-            profile->name, delay_count / 8.0, snr_text ? snr_text : "off", loss);
+    fprintf(stderr, "vbt-chanshim: role=%s profile=%s delay=%.0fms snr=%s loss=%.3f slip=%.2f/s\n", role,
+            profile->name, delay_count / 8.0, snr_text ? snr_text : "off", loss, slip);
     while (read_exact(audio_fd, frame, sizeof(frame)) > 0) {
         int32_t type;
         if (timing && have_wrote_at) {
@@ -225,6 +272,7 @@ int main(int argc, char **argv)
         if (loss > 0.0 && rng_uniform(&rng) < loss)
             memset(frame + 4, 0, payload_bytes);
         if (write_exact(peer, frame + 4, payload_bytes) || read_exact(peer, received, payload_bytes) <= 0) break;
+        apply_slip((int16_t *)received, frame_samples, slip, &rng, &slip_queue, &slips);
         memset(frame, 0, sizeof(frame));
         memcpy(frame, &type, sizeof(type)); memcpy(frame + 4, received, payload_bytes);
         if (write_exact(audio_fd, frame, sizeof(frame))) break;
@@ -234,8 +282,9 @@ int main(int argc, char **argv)
         }
         ++frame_count;
     }
-    fprintf(stderr, "vbt-chanshim: %d frames, %.1f s of audio\n",
-            frame_count, frame_count * frame_samples / 8000.0);
+    fprintf(stderr, "vbt-chanshim: %d frames, %.1f s of audio, %d slips\n",
+            frame_count, frame_count * frame_samples / 8000.0, slips);
     free(delay);
+    free(slip_queue.samples);
     close(peer); return 0;
 }
