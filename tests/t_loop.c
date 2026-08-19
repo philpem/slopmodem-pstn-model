@@ -15,6 +15,7 @@ int main(void)
 {
     struct vbt_loop ll1;
     struct vbt_loop ll2;
+    struct vbt_loop vg204;
     double ll1_1k;
     double ll1_34;
     double ll2_1k;
@@ -37,5 +38,17 @@ int main(void)
     check("ETSI tables retain their documented names",
           vbt_loop_target_db(VBT_LOOP_ETSI_LL1, 3400) < -4.5 &&
           vbt_loop_target_db(VBT_LOOP_ETSI_LL2, 3400) < -0.8);
+
+    /* The endpoint data starts at 150 Hz.  Holding that endpoint below the
+     * first measurement is intentional: assuming an invented 0 dB DC point
+     * materially changes the finite FIR. */
+    check("VG204 low-frequency endpoint is held below 150 Hz",
+          fabs(vbt_loop_target_db(VBT_LOOP_VG204_COMPLEX2_PROBE, 0) + 15.10) < .01 &&
+          fabs(vbt_loop_target_db(VBT_LOOP_VG204_COMPLEX2_PROBE, 150) + 15.10) < .01);
+    check("VG204 complex2 data preserves its measured 3.0 kHz loss",
+          fabs(vbt_loop_target_db(VBT_LOOP_VG204_COMPLEX2_PROBE, 3000) + 3.34) < .01);
+    vbt_loop_init(&vg204, VBT_LOOP_VG204_COMPLEX2_PROBE, 8000);
+    check("VG204 complex2 FIR retains its measured high-frequency roll-off",
+          vbt_loop_response_db(&vg204, 3450) < vbt_loop_response_db(&vg204, 1500) - 3.5);
     return failed != 0;
 }

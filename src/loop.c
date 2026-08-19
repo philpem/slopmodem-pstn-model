@@ -17,13 +17,19 @@ struct curve {
     const char *name;
 };
 
-/* Table A.1/A.2, attenuation distortion relative to 1 kHz.  The 1 kHz
- * absolute losses (4.7 dB and 1.8 dB) are level-plan properties, not applied
- * here: an attenuation-only FIR must not silently choose an NTP level. */
+/* Transfer gain relative to 1 kHz.  V.56bis publishes LL-1/LL-2 as
+ * attenuation distortion, so their signs are reversed here.  The VG204
+ * measurements already are transfer gains.  Keeping one internal convention
+ * is vital: passing an attenuation as a gain turns a lossy endpoint into an
+ * amplifier.
+ *
+ * The 1 kHz absolute losses (4.7 dB and 1.8 dB) are level-plan properties,
+ * not applied here: an attenuation-only FIR must not silently choose an NTP
+ * level. */
 static const double ll1_f[] = { 0, 300, 600, 1000, 1600, 2400, 3000, 3400, 4000 };
-static const double ll1_d[] = { 0, -.74, -.51, 0, 1.04, 2.64, 3.85, 4.62, 5.74 };
+static const double ll1_d[] = { 0, .74, .51, 0, -1.04, -2.64, -3.85, -4.62, -5.74 };
 static const double ll2_f[] = { 0, 300, 600, 1000, 1600, 2400, 3000, 3400, 4000 };
-static const double ll2_d[] = { 0, -.09, -.07, 0,  .15,  .44,  .72,  .92, 1.26 };
+static const double ll2_d[] = { 0, .09, .07, 0, -.15, -.44, -.72, -.92, -1.26 };
 static const double vg_f[] = {150,300,450,600,750,1050,1350,1500,1650,1950,2100,2250,2550,2700,2850,3000,3150,3300,3450,3600,3750,4000};
 static const double vg600_d[] = {-15.58,-.99,-.29,.04,0,.01,-.04,0,-.07,-.08,-.11,-.12,-.25,-.39,-.49,-.72,-.75,-1.16,-2.14,-5.94,-13.71,-26.66};
 static const double vgcx_d[] = {-15.10,-.65,-.08,.17,0,-.28,-.70,-.82,-1.09,-1.50,-1.71,-1.91,-2.40,-2.70,-2.96,-3.34,-3.51,-4.08,-5.16,-9.12,-17.06,-30.29};
@@ -68,7 +74,7 @@ const char *vbt_loop_name(enum vbt_loop_model model)
 
 double vbt_loop_target_db(enum vbt_loop_model model, double frequency_hz)
 {
-    return -interpolate(curve_for(model), frequency_hz);
+    return interpolate(curve_for(model), frequency_hz);
 }
 
 void vbt_loop_init(struct vbt_loop *loop, enum vbt_loop_model model, int rate_hz)
