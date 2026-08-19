@@ -40,6 +40,19 @@ static int write_exact(int fd, const void *buffer, size_t count)
     return 0;
 }
 
+static int compare_double(const void *left, const void *right)
+{
+    const double a = *(const double *)left;
+    const double b = *(const double *)right;
+    return a < b ? -1 : a > b;
+}
+
+static double elapsed_ms(const struct timespec *then, const struct timespec *now)
+{
+    return (now->tv_sec - then->tv_sec) * 1000.0 +
+           (now->tv_nsec - then->tv_nsec) / 1000000.0;
+}
+
 static int peer_socket(const char *role, int port)
 {
     struct sockaddr_in address;
@@ -78,8 +91,14 @@ int main(int argc, char **argv)
     const struct vbt_profile *profile;
     struct vbt_path path;
     int audio_fd, peer, port;
+    int timing = getenv("VBT_TIMING") && !strcmp(getenv("VBT_TIMING"), "1");
+    int frame_count = 0;
+    int latency_count = 0;
     unsigned char frame[frame_bytes];
     unsigned char received[payload_bytes];
+    double latency[500];
+    struct timespec wrote_at;
+    int have_wrote_at = 0;
     (void)argc;
     if (!name || !(profile = vbt_profile_find(name))) {
         fprintf(stderr, "vbt-chanshim: VBT_PROFILE must name a shared profile\n"); return 2;
@@ -91,6 +110,29 @@ int main(int argc, char **argv)
     fprintf(stderr, "vbt-chanshim: role=%s profile=%s\n", role, profile->name);
     while (read_exact(audio_fd, frame, sizeof(frame)) > 0) {
         int32_t type;
+        if (timing && have_wrote_at) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            latency[latency_count++] = elapsed_ms(&wrote_at, &now);
+            if (latency_count == (int)(sizeof(latency) / sizeof(latency[0]))) {
+                double sorted[500];
+                int i;
+                int over20 = 0;
+                int over40 = 0;
+                memcpy(sorted, latency, sizeof(sorted));
+                qsort(sorted, latency_count, sizeof(sorted[0]), compare_double);
+                for (i = 0; i < latency_count; ++i) {
+                    if (latency[i] > 20.0) ++over20;
+                    if (latency[i] > 40.0) ++over40;
+                }
+                fprintf(stderr,
+                        "VBTLAT n=%d p50=%.2f p90=%.2f p99=%.2f max=%.2f ms over20=%.1f%% over40=%.1f%%\n",
+                        latency_count, sorted[250], sorted[450], sorted[495], sorted[499],
+                        100.0 * over20 / latency_count, 100.0 * over40 / latency_count);
+                fflush(stderr);
+                latency_count = 0;
+            }
+        }
         memcpy(&type, frame, sizeof(type));
         if (type != 0) continue;
         vbt_path_process(&path, (int16_t *)(frame + 4), frame_samples);
@@ -98,6 +140,13 @@ int main(int argc, char **argv)
         memset(frame, 0, sizeof(frame));
         memcpy(frame, &type, sizeof(type)); memcpy(frame + 4, received, payload_bytes);
         if (write_exact(audio_fd, frame, sizeof(frame))) break;
+        if (timing) {
+            clock_gettime(CLOCK_MONOTONIC, &wrote_at);
+            have_wrote_at = 1;
+        }
+        ++frame_count;
     }
+    fprintf(stderr, "vbt-chanshim: %d frames, %.1f s of audio\n",
+            frame_count, frame_count * frame_samples / 8000.0);
     close(peer); return 0;
 }
