@@ -208,6 +208,7 @@ int main(int argc, char **argv)
     const char *snr_text = getenv("CHAN_SNR");
     double snr_db = snr_text ? strtod(snr_text, NULL) : -1000.0;
     double loss = getenv("CHAN_LOSS") ? strtod(getenv("CHAN_LOSS"), NULL) : 0.0;
+    double tilt_db = getenv("CHAN_TILT") ? strtod(getenv("CHAN_TILT"), NULL) : 0.0;
     double slip = getenv("CHAN_SLIP") ? strtod(getenv("CHAN_SLIP"), NULL) : 0.0;
     double slip_max_ms = getenv("CHAN_SLIP_MAX_MS") ? strtod(getenv("CHAN_SLIP_MAX_MS"), NULL) : 500.0;
     uint64_t rng = getenv("CHAN_SEED") ? strtoull(getenv("CHAN_SEED"), NULL, 0) : 12345;
@@ -237,9 +238,9 @@ int main(int argc, char **argv)
     if (!role) role = "client";
     port = getenv("CHAN_PORT") ? atoi(getenv("CHAN_PORT")) : 45001;
     if (argc < 3 || (audio_fd = atoi(argv[argc - 2])) < 0 || (peer = peer_socket(role, port)) < 0) return 2;
-    vbt_path_init(&path, profile, 8000);
-    fprintf(stderr, "vbt-chanshim: role=%s profile=%s delay=%.0fms snr=%s loss=%.3f slip=%.2f/s\n", role,
-            profile->name, delay_count / 8.0, snr_text ? snr_text : "off", loss, slip);
+    vbt_path_init_tilt(&path, profile, 8000, tilt_db);
+    fprintf(stderr, "vbt-chanshim: role=%s profile=%s delay=%.0fms snr=%s loss=%.3f slip=%.2f/s tilt=%.1fdB\n", role,
+            profile->name, delay_count / 8.0, snr_text ? snr_text : "off", loss, slip, tilt_db);
     while (read_exact(audio_fd, frame, sizeof(frame)) > 0) {
         int32_t type;
         if (timing && have_wrote_at) {

@@ -16,6 +16,7 @@ int main(void)
     struct vbt_loop ll1;
     struct vbt_loop ll2;
     struct vbt_loop vg204;
+    struct vbt_loop tilted;
     double ll1_1k;
     double ll1_34;
     double ll2_1k;
@@ -50,5 +51,10 @@ int main(void)
     vbt_loop_init(&vg204, VBT_LOOP_VG204_COMPLEX2_PROBE, 8000);
     check("VG204 complex2 FIR retains its measured high-frequency roll-off",
           vbt_loop_response_db(&vg204, 3450) < vbt_loop_response_db(&vg204, 1500) - 3.5);
+    check("legacy VG204-1907 profile retains its 3.4 kHz corner",
+          fabs(vbt_loop_target_db(VBT_LOOP_VG204_1907, 3400) + 6.2) < .01);
+    vbt_loop_init_tilt(&tilted, VBT_LOOP_VG204_COMPLEX2_PROBE, 8000, -3.0);
+    check("channel tilt changes the high voiceband response",
+          vbt_loop_response_db(&tilted, 3000) < vbt_loop_response_db(&vg204, 3000) - 2.0);
     return failed != 0;
 }

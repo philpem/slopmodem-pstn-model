@@ -16,6 +16,7 @@ int main(void)
     const struct vbt_profile *clean = vbt_profile_find("eu-clean");
     const struct vbt_profile *long_path = vbt_profile_find("eu-long");
     const struct vbt_profile *stress = vbt_profile_find("eu-stress-both-long");
+    const struct vbt_profile *legacy = vbt_profile_find("vg204-1907");
     int16_t samples[160];
     struct vbt_path path;
     int i;
@@ -23,6 +24,7 @@ int main(void)
     check("EU clean profile exists", clean != NULL);
     check("EU long profile exists", long_path != NULL);
     check("EU stress profile exists", stress != NULL);
+    check("legacy VG204-1907 profile exists", legacy != NULL);
     check("EU profiles specify A-law", clean && clean->law == VBT_G711_ALAW &&
           long_path && long_path->law == VBT_G711_ALAW && stress && stress->law == VBT_G711_ALAW);
     check("EU long makes one end LL-1", long_path &&
