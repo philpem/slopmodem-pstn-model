@@ -53,6 +53,29 @@ static double elapsed_ms(const struct timespec *then, const struct timespec *now
            (now->tv_nsec - then->tv_nsec) / 1000000.0;
 }
 
+static int delay_samples(void)
+{
+    const char *value = getenv("CHAN_DELAY_MS");
+    double ms = value ? strtod(value, NULL) : 70.0;
+    if (ms < 0.0) ms = 0.0;
+    return (int)(8000.0 * ms / 1000.0);
+}
+
+static void apply_delay(int16_t *samples, int count, int16_t *buffer,
+                        int buffer_count, int *position)
+{
+    int i;
+    if (!buffer || buffer_count <= 0) return;
+    for (i = 0; i < count; ++i) {
+        int p = *position;
+        int16_t delayed = buffer[p];
+        buffer[p] = samples[i];
+        if (++p == buffer_count) p = 0;
+        *position = p;
+        samples[i] = delayed;
+    }
+}
+
 static int peer_socket(const char *role, int port)
 {
     struct sockaddr_in address;
@@ -94,8 +117,11 @@ int main(int argc, char **argv)
     int timing = getenv("VBT_TIMING") && !strcmp(getenv("VBT_TIMING"), "1");
     int frame_count = 0;
     int latency_count = 0;
+    int delay_count = delay_samples();
+    int delay_position = 0;
     unsigned char frame[frame_bytes];
     unsigned char received[payload_bytes];
+    int16_t *delay = delay_count ? calloc((size_t)delay_count, sizeof(*delay)) : NULL;
     double latency[500];
     struct timespec wrote_at;
     int have_wrote_at = 0;
@@ -103,11 +129,15 @@ int main(int argc, char **argv)
     if (!name || !(profile = vbt_profile_find(name))) {
         fprintf(stderr, "vbt-chanshim: VBT_PROFILE must name a shared profile\n"); return 2;
     }
+    if (delay_count && !delay) {
+        fprintf(stderr, "vbt-chanshim: unable to allocate delay line\n"); return 2;
+    }
     if (!role) role = "client";
     port = getenv("CHAN_PORT") ? atoi(getenv("CHAN_PORT")) : 45001;
     if (argc < 3 || (audio_fd = atoi(argv[argc - 2])) < 0 || (peer = peer_socket(role, port)) < 0) return 2;
     vbt_path_init(&path, profile, 8000);
-    fprintf(stderr, "vbt-chanshim: role=%s profile=%s\n", role, profile->name);
+    fprintf(stderr, "vbt-chanshim: role=%s profile=%s delay=%.0fms\n", role,
+            profile->name, delay_count / 8.0);
     while (read_exact(audio_fd, frame, sizeof(frame)) > 0) {
         int32_t type;
         if (timing && have_wrote_at) {
@@ -136,6 +166,8 @@ int main(int argc, char **argv)
         memcpy(&type, frame, sizeof(type));
         if (type != 0) continue;
         vbt_path_process(&path, (int16_t *)(frame + 4), frame_samples);
+        apply_delay((int16_t *)(frame + 4), frame_samples, delay, delay_count,
+                    &delay_position);
         if (write_exact(peer, frame + 4, payload_bytes) || read_exact(peer, received, payload_bytes) <= 0) break;
         memset(frame, 0, sizeof(frame));
         memcpy(frame, &type, sizeof(type)); memcpy(frame + 4, received, payload_bytes);
@@ -148,5 +180,6 @@ int main(int argc, char **argv)
     }
     fprintf(stderr, "vbt-chanshim: %d frames, %.1f s of audio\n",
             frame_count, frame_count * frame_samples / 8000.0);
+    free(delay);
     close(peer); return 0;
 }
