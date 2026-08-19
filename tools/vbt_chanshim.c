@@ -145,6 +145,8 @@ static void apply_slip(int16_t *samples, int count, double events_per_second,
                (size_t)extra * sizeof(*samples));
         queue->count += extra;
         ++*slips;
+        fprintf(stderr, "VBTSLIP count=%d\n", *slips);
+        fflush(stderr);
     }
     if (queue->count > queue->maximum) {
         int discard = queue->count - queue->maximum;
