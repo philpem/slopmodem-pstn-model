@@ -36,6 +36,9 @@ model; the legacy `CHAN_*` vocabulary is not the core API.
 make check
 ```
 
-No licence has yet been selected for this new repository. Do not redistribute
-or incorporate it outside the collaborating projects until that decision is
-recorded.
+## Licence
+
+The code and documentation in this repository are licensed under the
+[MIT License](LICENSE). It deliberately excludes modem DSP, vendor drivers,
+and any third-party captures or standards documents that a consuming project
+may use alongside this toolkit.

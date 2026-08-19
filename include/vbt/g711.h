@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT */
 #ifndef VBT_G711_H
 #define VBT_G711_H
 
