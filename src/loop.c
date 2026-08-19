@@ -44,7 +44,12 @@ static const struct curve *curve_for(enum vbt_loop_model model)
 static double interpolate(const struct curve *curve, double frequency)
 {
     int i;
-    if (!curve->count || frequency <= curve->frequency[0]) return 0.0;
+    /* Match the documented Python compatibility behaviour: below the first
+     * measured point, hold that point rather than inventing a DC passband.
+     * For the VG204 data this is material -- a 0 dB DC endpoint followed by
+     * -15 dB at 150 Hz rings across the complete finite FIR. */
+    if (!curve->count) return 0.0;
+    if (frequency <= curve->frequency[0]) return curve->loss_db[0];
     if (frequency >= curve->frequency[curve->count - 1]) return curve->loss_db[curve->count - 1];
     for (i = 1; i < curve->count; ++i) {
         if (frequency <= curve->frequency[i]) {
