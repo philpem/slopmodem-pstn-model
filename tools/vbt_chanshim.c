@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,12 +54,18 @@ static int peer_socket(const char *role, int port)
         if (listener < 0) return -1;
         setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
         if (bind(listener, (struct sockaddr *)&address, sizeof(address)) || listen(listener, 1)) return -1;
-        fd = accept(listener, NULL, NULL); close(listener); return fd;
+        fd = accept(listener, NULL, NULL); close(listener);
+        if (fd >= 0) setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        return fd;
     }
     fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     for (int i = 0; i < 200; ++i) {
-        if (!connect(fd, (struct sockaddr *)&address, sizeof(address))) return fd;
+        if (!connect(fd, (struct sockaddr *)&address, sizeof(address))) {
+            int one = 1;
+            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+            return fd;
+        }
         { struct timespec retry = { 0, 50000000L }; nanosleep(&retry, NULL); }
     }
     close(fd); return -1;
