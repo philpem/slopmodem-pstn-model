@@ -34,6 +34,15 @@ and smooth clock drift. They will be imported only with independent tests and
 an explicit legacy-compatibility profile; environment-variable vocabulary is
 not the core API.
 
+`vbt-chanshim` also exposes a deliberately test-only packet-erasure control.
+`CHAN_LOSS` is the long-run erased 20 ms-frame fraction.  With its default
+`CHAN_BURST=1`, it retains the historical independent-frame loss behavior.
+For `CHAN_BURST>1`, loss follows a deterministic two-state process with that
+mean consecutive-erasure length while preserving `CHAN_LOSS` as the stationary
+erasure fraction.  This distinguishes stationary noise/rate stress from the
+bursty RTP-loss failures which can cause a modem retrain; it is not a jitter
+buffer or PLC model.
+
 ## Build and test
 
 ```sh

@@ -131,6 +131,40 @@ struct slip_queue {
     int maximum;
 };
 
+/* Optional Gilbert-style frame-loss burst model.  CHAN_LOSS remains the
+ * long-run fraction of erased frames and CHAN_BURST is the mean number of
+ * consecutive erased frames.  Leaving CHAN_BURST unset (or setting it to 1)
+ * deliberately retains the old independent-coin implementation, including
+ * its PRNG draw sequence, so existing captures remain reproducible. */
+struct loss_burst {
+    int bad;
+};
+
+static int apply_loss(int16_t *samples, int count, double loss, double burst,
+                      uint64_t *rng, struct loss_burst *state)
+{
+    int erase = 0;
+    if (loss <= 0.0) return 0;
+    if (loss >= 1.0) {
+        memset(samples, 0, (size_t)count * sizeof(*samples));
+        return 1;
+    }
+    if (burst <= 1.0) {
+        erase = rng_uniform(rng) < loss;
+    } else {
+        /* For a two-state chain, stationary P(bad)=p and mean bad-run B:
+         * P(bad->good)=1/B, P(good->bad)=p/(B*(1-p)). */
+        if (!state->bad && rng_uniform(rng) < loss / (burst * (1.0 - loss)))
+            state->bad = 1;
+        if (state->bad) {
+            erase = 1;
+            if (rng_uniform(rng) < 1.0 / burst) state->bad = 0;
+        }
+    }
+    if (erase) memset(samples, 0, (size_t)count * sizeof(*samples));
+    return erase;
+}
+
 static void apply_slip(int16_t *samples, int count, double events_per_second,
                        uint64_t *rng, struct slip_queue *queue, int *slips)
 {
@@ -208,10 +242,12 @@ int main(int argc, char **argv)
     const char *snr_text = getenv("CHAN_SNR");
     double snr_db = snr_text && *snr_text ? strtod(snr_text, NULL) : -1000.0;
     double loss = getenv("CHAN_LOSS") ? strtod(getenv("CHAN_LOSS"), NULL) : 0.0;
+    double burst = getenv("CHAN_BURST") ? strtod(getenv("CHAN_BURST"), NULL) : 1.0;
     double tilt_db = getenv("CHAN_TILT") ? strtod(getenv("CHAN_TILT"), NULL) : 0.0;
     double slip = getenv("CHAN_SLIP") ? strtod(getenv("CHAN_SLIP"), NULL) : 0.0;
     double slip_max_ms = getenv("CHAN_SLIP_MAX_MS") ? strtod(getenv("CHAN_SLIP_MAX_MS"), NULL) : 500.0;
     uint64_t rng = getenv("CHAN_SEED") ? strtoull(getenv("CHAN_SEED"), NULL, 0) : 12345;
+    struct loss_burst loss_state = { 0 };
     struct slip_queue slip_queue = { NULL, 0, (int)(8.0 * slip_max_ms) };
     int slips = 0;
     unsigned char frame[frame_bytes];
@@ -228,6 +264,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "vbt-chanshim: unable to allocate delay line\n"); return 2;
     }
     if (slip < 0.0) slip = 0.0;
+    if (burst < 1.0) burst = 1.0;
     if (slip_max_ms < 20.0) slip_max_ms = 20.0;
     slip_queue.maximum = (int)(8.0 * slip_max_ms);
     if (slip > 0.0 &&
@@ -239,8 +276,8 @@ int main(int argc, char **argv)
     port = getenv("CHAN_PORT") ? atoi(getenv("CHAN_PORT")) : 45001;
     if (argc < 3 || (audio_fd = atoi(argv[argc - 2])) < 0 || (peer = peer_socket(role, port)) < 0) return 2;
     vbt_path_init_tilt(&path, profile, 8000, tilt_db);
-    fprintf(stderr, "vbt-chanshim: role=%s profile=%s delay=%.0fms snr=%s loss=%.3f slip=%.2f/s tilt=%.1fdB\n", role,
-            profile->name, delay_count / 8.0, snr_text && *snr_text ? snr_text : "off", loss, slip, tilt_db);
+    fprintf(stderr, "vbt-chanshim: role=%s profile=%s delay=%.0fms snr=%s loss=%.3f burst=%.2f slip=%.2f/s tilt=%.1fdB\n", role,
+            profile->name, delay_count / 8.0, snr_text && *snr_text ? snr_text : "off", loss, burst, slip, tilt_db);
     while (read_exact(audio_fd, frame, sizeof(frame)) > 0) {
         int32_t type;
         if (timing && have_wrote_at) {
@@ -272,8 +309,8 @@ int main(int argc, char **argv)
         apply_delay((int16_t *)(frame + 4), frame_samples, delay, delay_count,
                     &delay_position);
         apply_noise((int16_t *)(frame + 4), frame_samples, snr_db, &rng);
-        if (loss > 0.0 && rng_uniform(&rng) < loss)
-            memset(frame + 4, 0, payload_bytes);
+        apply_loss((int16_t *)(frame + 4), frame_samples, loss, burst,
+                   &rng, &loss_state);
         if (write_exact(peer, frame + 4, payload_bytes) || read_exact(peer, received, payload_bytes) <= 0) break;
         apply_slip((int16_t *)received, frame_samples, slip, &rng, &slip_queue, &slips);
         memset(frame, 0, sizeof(frame));
