@@ -236,6 +236,7 @@ int main(int argc, char **argv)
     int audio_fd, peer, port;
     int timing = getenv("VBT_TIMING") && !strcmp(getenv("VBT_TIMING"), "1");
     int frame_count = 0;
+    int loss_count = 0;
     int latency_count = 0;
     int delay_count = delay_samples();
     int delay_position = 0;
@@ -309,8 +310,8 @@ int main(int argc, char **argv)
         apply_delay((int16_t *)(frame + 4), frame_samples, delay, delay_count,
                     &delay_position);
         apply_noise((int16_t *)(frame + 4), frame_samples, snr_db, &rng);
-        apply_loss((int16_t *)(frame + 4), frame_samples, loss, burst,
-                   &rng, &loss_state);
+        loss_count += apply_loss((int16_t *)(frame + 4), frame_samples, loss,
+                                 burst, &rng, &loss_state);
         if (write_exact(peer, frame + 4, payload_bytes) || read_exact(peer, received, payload_bytes) <= 0) break;
         apply_slip((int16_t *)received, frame_samples, slip, &rng, &slip_queue, &slips);
         memset(frame, 0, sizeof(frame));
@@ -322,8 +323,8 @@ int main(int argc, char **argv)
         }
         ++frame_count;
     }
-    fprintf(stderr, "vbt-chanshim: %d frames, %.1f s of audio, %d slips\n",
-            frame_count, frame_count * frame_samples / 8000.0, slips);
+    fprintf(stderr, "vbt-chanshim: %d frames, %.1f s of audio, %d lost frames, %d slips\n",
+            frame_count, frame_count * frame_samples / 8000.0, loss_count, slips);
     free(delay);
     free(slip_queue.samples);
     close(peer); return 0;
