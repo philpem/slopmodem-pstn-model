@@ -85,29 +85,5 @@ int main(void)
     check("burst loss retains the requested mean erased-run length",
           runs && run_total / (double)runs > 4.0 && run_total / (double)runs < 6.0);
 
-    {
-        int16_t original[count];
-        struct smooth_drift drift = { 0.0, 0, 0 };
-        int changed = 0;
-        int frame;
-        for (i = 0; i < count; ++i) original[i] = (int16_t)(i * 100);
-        memcpy(samples, original, sizeof(samples));
-        apply_smooth_drift(samples, count, 0.0, &drift);
-        check("zero smooth clock offset leaves samples unchanged",
-              !memcmp(samples, original, sizeof(samples)));
-
-        /* A deliberately large offset makes a short test observable.  Its
-         * state remains fractional and bounded at every frame boundary. */
-        memset(&drift, 0, sizeof(drift));
-        for (frame = 0; frame < 100; ++frame) {
-            for (i = 0; i < count; ++i)
-                samples[i] = (int16_t)(frame * 1000 + i * 10);
-            apply_smooth_drift(samples, count, 1000.0, &drift);
-            if (frame > 3 && samples[0] != (int16_t)(frame * 1000)) changed = 1;
-        }
-        check("smooth clock offset changes the continuous sample phase", changed);
-        check("smooth clock phase remains bounded", drift.phase > -1.0 && drift.phase < 1.0);
-    }
-
     return failures != 0;
 }

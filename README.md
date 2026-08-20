@@ -29,9 +29,10 @@ attenuation-and-codec baseline, not a claim to model every real line-card
 filter, impedance transformation, echo path, or analogue noise source.
 
 The next planned primitives are calibrated noise, bounded codec-filter/group-
-delay realisations, and impedance/hybrid echo. They will be imported only with
-independent tests and an explicit legacy-compatibility profile;
-environment-variable vocabulary is not the core API.
+delay realisations, impedance/hybrid echo, deterministic packet impairment,
+and smooth clock drift. They will be imported only with independent tests and
+an explicit legacy-compatibility profile; environment-variable vocabulary is
+not the core API.
 
 `vbt-chanshim` also exposes a deliberately test-only packet-erasure control.
 `CHAN_LOSS` is the long-run erased 20 ms-frame fraction.  With its default
@@ -41,13 +42,6 @@ mean consecutive-erasure length while preserving `CHAN_LOSS` as the stationary
 erasure fraction.  This distinguishes stationary noise/rate stress from the
 bursty RTP-loss failures which can cause a modem retrain; it is not a jitter
 buffer or PLC model.
-
-`CHAN_SMOOTH_PPM` is an independent, opt-in test shim control for relative
-sample-clock offset.  It linearly resamples the received stream with continuous
-phase across frames; positive values name the client clock relative to the
-server, and the two directions receive opposite offsets.  It is a smooth
-clock-recovery model, not the harsher whole-sample jitter-buffer slips exposed
-by `CHAN_SLIP`, and is intentionally off by default.
 
 ## Build and test
 
