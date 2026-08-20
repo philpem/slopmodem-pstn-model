@@ -141,51 +141,99 @@ struct loss_burst {
 };
 
 /* A continuous clock offset belongs in the sample stream, not in the FDM
- * carrier model.  This is a linear, sample-domain resampler: positive ppm
- * consumes the far stream slightly faster, negative ppm slightly slower.
- * `phase` is retained between 20 ms frames so the offset is smooth rather
- * than a periodic frame-sized discontinuity. */
+ * carrier model.  A linear interpolator looks tempting here, but its response
+ * changes by many dB near 3.4 kHz as its fractional phase moves.  Use a
+ * windowed-sinc fractional-delay bank instead: at these tiny rate offsets it
+ * needs a flat Nyquist passband, not an anti-alias transition band. */
+enum { drift_taps = 48, drift_phases = 256, drift_ring = 16384 };
+
 struct smooth_drift {
-    double phase;
-    int16_t previous;
-    int primed;
+    double read_at;
+    uint64_t wrote;
+    double step;
+    double samples[drift_ring];
+    int ready;
+    int starved;
 };
 
-static void apply_smooth_drift(int16_t *samples, int count, double ppm,
+static double drift_bank[drift_phases + 1][drift_taps];
+static int drift_bank_ready;
+
+static double bessel_i0(double x)
+{
+    double sum = 1.0, term = 1.0;
+    int n;
+    for (n = 1; n < 40; ++n) {
+        term *= (x * 0.5) / n;
+        sum += term * term;
+    }
+    return sum;
+}
+
+static void build_drift_bank(void)
+{
+    int phase;
+    if (drift_bank_ready) return;
+    for (phase = 0; phase <= drift_phases; ++phase) {
+        double fraction = (double)phase / drift_phases;
+        double sum = 0.0;
+        int tap;
+        for (tap = 0; tap < drift_taps; ++tap) {
+            double x = tap - (drift_taps / 2 - 1) - fraction;
+            double r = 2.0 * tap / (drift_taps - 1) - 1.0;
+            double window = bessel_i0(8.6 * sqrt(1.0 - r * r)) / bessel_i0(8.6);
+            drift_bank[phase][tap] = fabs(x) < 1e-12 ? 1.0 : sin(M_PI * x) / (M_PI * x);
+            drift_bank[phase][tap] *= window;
+            sum += drift_bank[phase][tap];
+        }
+        for (tap = 0; tap < drift_taps; ++tap) drift_bank[phase][tap] /= sum;
+    }
+    drift_bank_ready = 1;
+}
+
+static void init_smooth_drift(struct smooth_drift *state, double ppm)
+{
+    memset(state, 0, sizeof(*state));
+    state->step = 1.0 + ppm * 1e-6;
+    if (ppm == 0.0 || state->step <= 0.0) return;
+    build_drift_bank();
+    /* The centred filter has a 24-sample group delay.  It is deliberately
+     * much smaller than a 20 ms channel frame: a clock-offset primitive must
+     * not cross the HSF harness's separate MP/MP' delay boundary. */
+    state->wrote = drift_taps;
+    state->read_at = drift_taps;
+    state->ready = 1;
+}
+
+static void apply_smooth_drift(int16_t *samples, int count,
                                struct smooth_drift *state)
 {
     int16_t input[frame_samples];
-    double ratio;
-    double position;
     int i;
-    if (ppm == 0.0 || count <= 0) return;
-    if (count > frame_samples) return;
-    ratio = 1.0 + ppm * 1e-6;
-    if (ratio <= 0.0) return;
+    if (!state->ready || count <= 0 || count > frame_samples) return;
     memcpy(input, samples, (size_t)count * sizeof(*samples));
-    position = state->phase;
+    for (i = 0; i < count; ++i)
+        state->samples[state->wrote++ % drift_ring] = input[i];
     for (i = 0; i < count; ++i) {
-        double x = position + i * ratio;
-        int at = (int)floor(x);
-        double fraction = x - at;
-        int16_t left;
-        int16_t right;
-        double value;
-        if (at < 0) left = state->primed ? state->previous : input[0];
-        else left = input[at < count ? at : count - 1];
-        ++at;
-        if (at < 0) right = state->primed ? state->previous : input[0];
-        else right = input[at < count ? at : count - 1];
-        value = left + fraction * (right - left);
-        if (value > 32767.0) value = 32767.0;
-        if (value < -32768.0) value = -32768.0;
-        samples[i] = (int16_t)lrint(value);
+        long instant = (long)floor(state->read_at);
+        long base = instant - (drift_taps - 1);
+        double fraction = state->read_at - instant;
+        int phase = (int)floor(fraction * drift_phases + 0.5);
+        double value = 0.0;
+        int tap;
+        if (base < 0 || (uint64_t)(base + drift_taps) > state->wrote) {
+            ++state->starved;
+            samples[i] = 0;
+        } else {
+            for (tap = 0; tap < drift_taps; ++tap)
+                value += drift_bank[phase][tap] *
+                         state->samples[(uint64_t)(base + tap) % drift_ring];
+            if (value > 32767.0) value = 32767.0;
+            if (value < -32768.0) value = -32768.0;
+            samples[i] = (int16_t)lrint(value);
+        }
+        state->read_at += state->step;
     }
-    state->phase = position + count * ratio - count;
-    while (state->phase >= 1.0) state->phase -= 1.0;
-    while (state->phase <= -1.0) state->phase += 1.0;
-    state->previous = input[count - 1];
-    state->primed = 1;
 }
 
 static int apply_loss(int16_t *samples, int count, double loss, double burst,
@@ -298,7 +346,7 @@ int main(int argc, char **argv)
     double slip_max_ms = getenv("CHAN_SLIP_MAX_MS") ? strtod(getenv("CHAN_SLIP_MAX_MS"), NULL) : 500.0;
     uint64_t rng = getenv("CHAN_SEED") ? strtoull(getenv("CHAN_SEED"), NULL, 0) : 12345;
     struct loss_burst loss_state = { 0 };
-    struct smooth_drift smooth_drift = { 0.0, 0, 0 };
+    struct smooth_drift smooth_drift;
     struct slip_queue slip_queue = { NULL, 0, (int)(8.0 * slip_max_ms) };
     int slips = 0;
     unsigned char frame[frame_bytes];
@@ -327,6 +375,7 @@ int main(int argc, char **argv)
     /* CHAN_SMOOTH_PPM names the client clock relative to the server clock.
      * The received stream therefore needs the opposite sign at the client. */
     if (!strcmp(role, "client")) smooth_ppm = -smooth_ppm;
+    init_smooth_drift(&smooth_drift, smooth_ppm);
     port = getenv("CHAN_PORT") ? atoi(getenv("CHAN_PORT")) : 45001;
     if (argc < 3 || (audio_fd = atoi(argv[argc - 2])) < 0 || (peer = peer_socket(role, port)) < 0) return 2;
     vbt_path_init_tilt(&path, profile, 8000, tilt_db);
@@ -366,8 +415,7 @@ int main(int argc, char **argv)
         loss_count += apply_loss((int16_t *)(frame + 4), frame_samples, loss,
                                  burst, &rng, &loss_state);
         if (write_exact(peer, frame + 4, payload_bytes) || read_exact(peer, received, payload_bytes) <= 0) break;
-        apply_smooth_drift((int16_t *)received, frame_samples, smooth_ppm,
-                           &smooth_drift);
+        apply_smooth_drift((int16_t *)received, frame_samples, &smooth_drift);
         apply_slip((int16_t *)received, frame_samples, slip, &rng, &slip_queue, &slips);
         memset(frame, 0, sizeof(frame));
         memcpy(frame, &type, sizeof(type)); memcpy(frame + 4, received, payload_bytes);
@@ -380,6 +428,11 @@ int main(int argc, char **argv)
         if (loss > 0.0 && frame_count % 500 == 0) {
             fprintf(stderr, "VBTLOSS frames=%d erased=%d burst=%.2f\n",
                     frame_count, loss_count, burst);
+            fflush(stderr);
+        }
+        if (smooth_drift.ready && frame_count % 500 == 0) {
+            fprintf(stderr, "VBTDRIFT frames=%d ppm=%+.1f starved=%d\n",
+                    frame_count, smooth_ppm, smooth_drift.starved);
             fflush(stderr);
         }
     }

@@ -87,26 +87,55 @@ int main(void)
 
     {
         int16_t original[count];
-        struct smooth_drift drift = { 0.0, 0, 0 };
+        struct smooth_drift drift;
         int changed = 0;
         int frame;
         for (i = 0; i < count; ++i) original[i] = (int16_t)(i * 100);
+        init_smooth_drift(&drift, 0.0);
         memcpy(samples, original, sizeof(samples));
-        apply_smooth_drift(samples, count, 0.0, &drift);
+        apply_smooth_drift(samples, count, &drift);
         check("zero smooth clock offset leaves samples unchanged",
               !memcmp(samples, original, sizeof(samples)));
 
         /* A deliberately large offset makes a short test observable.  Its
          * state remains fractional and bounded at every frame boundary. */
-        memset(&drift, 0, sizeof(drift));
+        init_smooth_drift(&drift, 1000.0);
         for (frame = 0; frame < 100; ++frame) {
             for (i = 0; i < count; ++i)
                 samples[i] = (int16_t)(frame * 1000 + i * 10);
-            apply_smooth_drift(samples, count, 1000.0, &drift);
+            apply_smooth_drift(samples, count, &drift);
             if (frame > 3 && samples[0] != (int16_t)(frame * 1000)) changed = 1;
         }
         check("smooth clock offset changes the continuous sample phase", changed);
-        check("smooth clock phase remains bounded", drift.phase > -1.0 && drift.phase < 1.0);
+        check("smooth clock resampler does not starve", drift.starved == 0);
+    }
+
+    {
+        int16_t tone[frame_samples];
+        struct smooth_drift drift;
+        double in_power = 0.0, out_power = 0.0;
+        int frame, sample;
+        init_smooth_drift(&drift, -226.8);
+        for (frame = 0; frame < 80; ++frame) {
+            for (sample = 0; sample < frame_samples; ++sample) {
+                int n = frame * frame_samples + sample;
+                tone[sample] = (int16_t)lrint(12000.0 *
+                    sin(2.0 * M_PI * 3400.0 * n / 8000.0));
+            }
+            apply_smooth_drift(tone, frame_samples, &drift);
+            if (frame < 10) continue; /* initial fixed interpolation lag */
+            for (sample = 0; sample < frame_samples; ++sample) {
+                int n = frame * frame_samples + sample;
+                double input = 12000.0 * sin(2.0 * M_PI * 3400.0 * n / 8000.0);
+                in_power += input * input;
+                out_power += (double)tone[sample] * tone[sample];
+            }
+        }
+        printf("smooth 3.4 kHz gain %.3f dB\n",
+               10.0 * log10(out_power / in_power));
+        check("smooth resampler retains the V.34 upper-band level",
+              10.0 * log10(out_power / in_power) > -0.10 &&
+              10.0 * log10(out_power / in_power) < 0.10);
     }
 
     return failures != 0;
